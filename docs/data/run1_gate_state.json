@@ -1,0 +1,272 @@
+{
+ "best": "ckpt_100000",
+ "tested": {
+  "ckpt_000000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.19666665643453599,
+    "se": 0.057599672350879025,
+    "first_rate": 0.44,
+    "mean_turns": 98.28
+   },
+   "promoted": true,
+   "meta": {
+    "games": 0,
+    "kind": "imitation baseline",
+    "usd": 0.078,
+    "time": 1797455396.3778677
+   },
+   "tested_at": 1797455556.4955502
+  },
+  "ckpt_010000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.5216666594147682,
+    "se": 0.04964191259660354,
+    "first_rate": 0.62,
+    "mean_turns": 110.625
+   },
+   "vs_best": {
+    "games": 400,
+    "mean_score": 0.2799999859184027,
+    "se": 0.034538223959460414,
+    "first_rate": 0.3875,
+    "mean_turns": 110.3525
+   },
+   "best_before": "ckpt_000000",
+   "promoted": true,
+   "meta": {
+    "games": 10001,
+    "steps": 10514,
+    "usd": 2.262,
+    "time": 1797461422.4197812
+   },
+   "tested_at": 1797462268.5245593
+  },
+  "ckpt_020000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.5916666589677334,
+    "se": 0.04615418062484265,
+    "first_rate": 0.675,
+    "mean_turns": 108.59
+   },
+   "vs_best": {
+    "games": 400,
+    "mean_score": -0.043333349525928495,
+    "se": 0.03643144257821463,
+    "first_rate": 0.23,
+    "mean_turns": 121.505
+   },
+   "best_before": "ckpt_010000",
+   "promoted": false,
+   "meta": {
+    "games": 20000,
+    "steps": 21755,
+    "usd": 4.531,
+    "time": 1797476770.6550388
+   },
+   "tested_at": 1797477432.2366896
+  },
+  "ckpt_030000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.5949999928474426,
+    "se": 0.04624076535761604,
+    "first_rate": 0.675,
+    "mean_turns": 111.225
+   },
+   "vs_best": {
+    "games": 400,
+    "mean_score": -0.03166668400168419,
+    "se": 0.03528052278918985,
+    "first_rate": 0.22,
+    "mean_turns": 118.935
+   },
+   "best_before": "ckpt_010000",
+   "promoted": false,
+   "meta": {
+    "games": 30000,
+    "steps": 33299,
+    "usd": 6.655,
+    "time": 1797482629.6882908
+   },
+   "tested_at": 1797483229.7081242
+  },
+  "ckpt_040000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.5799999921023846,
+    "se": 0.04547526858370432,
+    "first_rate": 0.645,
+    "mean_turns": 112.8
+   },
+   "vs_best": {
+    "games": 400,
+    "mean_score": 0.0916666504740715,
+    "se": 0.03489816552720561,
+    "first_rate": 0.255,
+    "mean_turns": 131.4925
+   },
+   "best_before": "ckpt_010000",
+   "promoted": false,
+   "meta": {
+    "games": 40000,
+    "steps": 44761,
+    "usd": 8.776,
+    "time": 1797488482.0755923
+   },
+   "tested_at": 1797489044.298944
+  },
+  "ckpt_050000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.6549999929964543,
+    "se": 0.04165849976599407,
+    "first_rate": 0.695,
+    "mean_turns": 118.72
+   },
+   "vs_best": {
+    "games": 400,
+    "mean_score": 0.17666665077209473,
+    "se": 0.03501626637190247,
+    "first_rate": 0.3225,
+    "mean_turns": 135.17
+   },
+   "best_before": "ckpt_010000",
+   "promoted": true,
+   "meta": {
+    "games": 50001,
+    "steps": 56266,
+    "usd": 10.911,
+    "time": 1797494371.993263
+   },
+   "tested_at": 1797494918.239242
+  },
+  "ckpt_060000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.8816666641831398,
+    "se": 0.025916265156735195,
+    "first_rate": 0.885,
+    "mean_turns": 111.91
+   },
+   "vs_best": {
+    "games": 400,
+    "mean_score": 0.4224999912828207,
+    "se": 0.03695321302038997,
+    "first_rate": 0.5525,
+    "mean_turns": 158.92
+   },
+   "best_before": "ckpt_050000",
+   "promoted": true,
+   "meta": {
+    "games": 60000,
+    "steps": 68439,
+    "usd": 13.392,
+    "time": 1797507210.8860095
+   },
+   "tested_at": 1797507769.1581812
+  },
+  "ckpt_070000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.8983333322405815,
+    "se": 0.02859657149650179,
+    "first_rate": 0.935,
+    "mean_turns": 98.1
+   },
+   "vs_best": {
+    "games": 400,
+    "mean_score": 0.3124999888986349,
+    "se": 0.03823753917332597,
+    "first_rate": 0.495,
+    "mean_turns": 175.9975
+   },
+   "best_before": "ckpt_060000",
+   "promoted": true,
+   "meta": {
+    "games": 70000,
+    "steps": 82664,
+    "usd": 16.112,
+    "time": 1797514713.8983328
+   },
+   "tested_at": 1797515545.1832643
+  },
+  "ckpt_080000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.8666666647791863,
+    "se": 0.03153481354428716,
+    "first_rate": 0.915,
+    "mean_turns": 95.17
+   },
+   "vs_best": {
+    "games": 400,
+    "mean_score": 0.20249998703598976,
+    "se": 0.03774344613871987,
+    "first_rate": 0.3875,
+    "mean_turns": 205.42
+   },
+   "best_before": "ckpt_070000",
+   "promoted": true,
+   "meta": {
+    "games": 80001,
+    "steps": 97290,
+    "usd": 19.14,
+    "time": 1797548805.654065
+   },
+   "tested_at": 1797549445.5435743
+  },
+  "ckpt_090000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.864999998062849,
+    "se": 0.03136678213848863,
+    "first_rate": 0.91,
+    "mean_turns": 98.905
+   },
+   "vs_best": {
+    "games": 400,
+    "mean_score": 0.0549999837577343,
+    "se": 0.03650637333851308,
+    "first_rate": 0.29,
+    "mean_turns": 185.985
+   },
+   "best_before": "ckpt_080000",
+   "promoted": false,
+   "meta": {
+    "games": 90000,
+    "steps": 112455,
+    "usd": 22.055,
+    "time": 1797556847.6476653
+   },
+   "tested_at": 1797557521.3203251
+  },
+  "ckpt_100000": {
+   "vs_scripted": {
+    "games": 200,
+    "mean_score": 0.9066666655242444,
+    "se": 0.027704793169936688,
+    "first_rate": 0.95,
+    "mean_turns": 95.77
+   },
+   "vs_best": {
+    "games": 400,
+    "mean_score": 0.19999998532235622,
+    "se": 0.03739800971871869,
+    "first_rate": 0.4075,
+    "mean_turns": 204.8675
+   },
+   "best_before": "ckpt_080000",
+   "promoted": true,
+   "meta": {
+    "games": 100000,
+    "steps": 127625,
+    "usd": 24.953,
+    "time": 1797564841.6595075
+   },
+   "tested_at": 1797565694.56507
+  }
+ }
+}

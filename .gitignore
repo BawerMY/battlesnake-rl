@@ -1,0 +1,14 @@
+.venv/
+target/
+__pycache__/
+*.pyc
+runs/
+artifacts/
+*.onnx
+*.pt
+*.bin
+tools/bscli/
+tools/cf/
+# trained networks are published under models/
+!models/**/*.onnx
+!models/*.onnx

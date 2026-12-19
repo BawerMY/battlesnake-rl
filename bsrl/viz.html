@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>bsrl · live network view</title>
+<style>
+  :root { --bg:#0d1014; --panel:#161b22; --line:#2a313b; --text:#d8dee6; --dim:#8a94a3; --accent:#3FB97A; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow:hidden; }
+  #c { position:fixed; inset:0; width:100%; height:100%; cursor:grab; touch-action:none; }
+  #c.drag { cursor:grabbing; }
+  #bar { position:fixed; top:10px; left:10px; right:10px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; pointer-events:none; }
+  .box { pointer-events:auto; background:rgba(22,27,34,.92); border:1px solid var(--line); border-radius:8px; padding:6px 10px; display:flex; gap:8px; align-items:center; backdrop-filter: blur(6px); }
+  .box b { color:var(--accent); font-weight:600; }
+  select, button { background:#0f1318; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 8px; font:inherit; cursor:pointer; }
+  button:hover, select:hover { border-color:#46505d; }
+  button.on { border-color:var(--accent); color:var(--accent); }
+  #status { color:var(--dim); font-variant-numeric: tabular-nums; }
+  #status .live { color:var(--accent); }
+  #status .stale { color:#E0B33D; }
+  #tip { position:fixed; pointer-events:none; background:rgba(13,16,20,.95); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font-size:12px; display:none; white-space:nowrap; z-index:5; font-variant-numeric: tabular-nums; }
+  #help { position:fixed; bottom:10px; left:10px; color:var(--dim); font-size:12px; pointer-events:none; }
+  #empty { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; pointer-events:none; color:var(--dim); font-size:15px; text-align:center; }
+  .lbl { color:var(--dim); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="bar">
+  <div class="box"><b>bsrl</b><span class="lbl">live network</span></div>
+  <div class="box"><span class="lbl">source</span><select id="src"><option value="auto">latest (auto)</option></select></div>
+  <div class="box">
+    <span class="lbl">demo game</span>
+    <select class="seat"></select><select class="seat"></select><select class="seat"></select><select class="seat"></select>
+    <select id="speed" title="seconds per turn (minimum)">
+      <option value="0">fast</option><option value="0.5" selected>0.5 s/turn</option><option value="1.5">1.5 s/turn</option><option value="3">3 s/turn</option>
+    </select>
+    <button id="demoGo">start</button><button id="demoStop">stop</button>
+  </div>
+  <div class="box">
+    <button id="pause">pause</button>
+    <button id="norm" title="colour scale per channel or per layer">per channel</button>
+    <button id="fit">fit</button>
+  </div>
+  <div class="box"><span id="status">connecting…</span></div>
+</div>
+<div id="tip"></div>
+<div id="help">drag to move · scroll / pinch to zoom · hover a cell to see it across every layer and on the board · 0 = fit</div>
+<div id="empty">No game yet.<br>Start a <b>demo game</b> above, or play the snake on the arena.</div>
+<script>
+"use strict";
+const SIDE = 21, CELLS = SIDE * SIDE;
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const tip = document.getElementById("tip"), statusEl = document.getElementById("status");
+const SNAKE_COLORS = ["#3FB97A", "#E0533D", "#3D7BE0", "#E0B33D", "#9B3DE0", "#3DD6E0", "#E03DA4", "#8BC34A"];
+const REL = ["forward", "left", "right"];
+
+// ---------- colour maps ----------
+function lerp(a, b, t) { return a + (b - a) * t; }
+function ramp(stops, t) {
+  t = Math.min(1, Math.max(0, t));
+  const n = stops.length - 1, i = Math.min(n - 1, Math.floor(t * n)), f = t * n - i;
+  return [0, 1, 2].map(k => Math.round(lerp(stops[i][k], stops[i + 1][k], f)));
+}
+const SEQ = [[13, 16, 20], [52, 24, 92], [148, 40, 108], [226, 86, 60], [250, 172, 40], [252, 242, 150]];
+const NEG = [[13, 16, 20], [30, 70, 140], [70, 140, 230], [170, 215, 255]];
+const POS = [[13, 16, 20], [140, 70, 20], [235, 140, 40], [255, 225, 150]];
+function colorFor(v, signed) {   // v in [-1, 1] (signed) or [0, 1]
+  if (!signed) return ramp(SEQ, Math.sqrt(Math.max(0, v)));
+  return v < 0 ? ramp(NEG, Math.sqrt(-v)) : ramp(POS, Math.sqrt(v));
+}
+
+// ---------- state ----------
+let frame = null, frameSeq = 0, frameTime = 0, paused = false, perLayer = false;
+let layout = null, layoutSig = "";
+let view = { x: 0, y: 0, z: 0.35 };   // screen = (world - view.xy) * z + center
+let hover = null;                       // { ego:[row,col] } or { board:[x,y] }
+let dirty = true, pulseT = -1e9;
+
+// ---------- decoding ----------
+function decodeLayer(L) {
+  const bin = atob(L.data), q = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) q[i] = bin.charCodeAt(i);
+  L.q = q;
+  L.maxScale = Math.max(...L.scale);
+  L.val = (c, k) => (q[c * CELLS + k] - 128) / 127 * L.scale[c];
+}
+function buildAtlas(L) {
+  const cols = L.cols, rows = Math.ceil(L.c / cols);
+  const a = document.createElement("canvas");
+  a.width = cols * SIDE; a.height = rows * SIDE;
+  const g = a.getContext("2d"), img = g.createImageData(a.width, a.height);
+  for (let c = 0; c < L.c; c++) {
+    const ox = (c % cols) * SIDE, oy = Math.floor(c / cols) * SIDE;
+    const s = perLayer ? L.scale[c] / L.maxScale : 1;
+    for (let k = 0; k < CELLS; k++) {
+      const v = (L.q[c * CELLS + k] - 128) / 127 * s;
+      const [r, gg, b] = colorFor(v, L.signed);
+      const p = ((oy + Math.floor(k / SIDE)) * a.width + ox + (k % SIDE)) * 4;
+      img.data[p] = r; img.data[p + 1] = gg; img.data[p + 2] = b; img.data[p + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  L.atlas = a;
+}
+
+// ---------- layout (world units) ----------
+function grid(L, x, y, cell, cols, gap) {
+  L.cols = cols; L.cell = cell; L.gap = gap;
+  const rows = Math.ceil(L.c / cols), t = cell * SIDE;
+  L.x = x; L.y = y; L.w = cols * t + (cols - 1) * gap; L.h = rows * t + (rows - 1) * gap;
+  return L;
+}
+function makeLayout(f) {
+  const byKey = {}; f.layers.forEach(L => byKey[L.key] = L);
+  const P = [];              // panels in drawing order
+  const links = [];          // [fromPanel, toPanel]
+  let x = 0;
+  const board = { kind: "board", title: "Game board · turn " + f.turn, x, y: -230, w: 460, h: 460 };
+  P.push(board); x += board.w + 220;
+  const inp = byKey.input; grid(inp, x, 0, 6, 3, 34); inp.y = -inp.h / 2 - 40;
+  inp.kind = "layer"; inp.title = inp.label; P.push(inp);
+  const glob = { kind: "globals", title: "Global inputs", x, y: inp.y + inp.h + 110, w: inp.w, h: 5 * 34 };
+  P.push(glob);
+  links.push([board, inp]);
+  x += inp.w + 260;
+  let prev = inp;
+  const trunkKeys = f.layers.filter(L => L.key === "stem" || L.key.startsWith("block") || L.key === "trunk").map(L => L.key);
+  for (const k of trunkKeys) {
+    const L = byKey[k]; grid(L, x, 0, 4, 8, 12); L.y = -L.h / 2;
+    L.kind = "layer"; L.title = L.label + " · " + L.c + " channels"; P.push(L);
+    links.push([prev, L]); if (prev === inp) links.push([glob, L]);
+    prev = L; x += L.w + 220;
+  }
+  const trunk = prev;
+  // policy head (top) and value head (bottom)
+  const ph = byKey.phid, pm = byKey.pmap, vh = byKey.vhid;
+  grid(ph, x, 0, 4, 8, 12); ph.y = -ph.h - 120; ph.kind = "layer"; ph.title = ph.label + " · " + ph.c + " ch"; P.push(ph);
+  grid(vh, x, 120, 4, 8, 12); vh.kind = "layer"; vh.title = vh.label + " · " + vh.c + " ch"; P.push(vh);
+  links.push([trunk, ph], [trunk, vh]);
+  const hx = x + ph.w + 220;
+  grid(pm, hx, 0, 16, 1, 0); pm.y = ph.y + ph.h / 2 - pm.h / 2; pm.kind = "layer"; pm.title = "Policy map (move cells outlined)"; P.push(pm);
+  links.push([ph, pm]);
+  const pol = { kind: "policy", title: "Move choice: network vs search", x: hx + pm.w + 200, y: pm.y - 20, w: 520, h: pm.h + 40 };
+  P.push(pol); links.push([pm, pol]);
+  const val = { kind: "values", title: "Value head: expected placement", x: hx, y: vh.y + vh.h / 2 - 150, w: 520, h: 300 };
+  P.push(val); links.push([vh, val]);
+  const dec = { kind: "decision", title: "Search (DUCT) at the root", x: pol.x + pol.w + 220, y: -260, w: 760, h: 520 };
+  P.push(dec); links.push([pol, dec], [val, dec]);
+  // order index for the forward "pulse" animation
+  const order = [board, inp, glob, ...trunkKeys.map(k => byKey[k]), ph, vh, pm, val, pol, dec];
+  order.forEach((p, i) => p.order = i);
+  let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  for (const p of P) { minX = Math.min(minX, p.x); minY = Math.min(minY, p.y - 60); maxX = Math.max(maxX, p.x + p.w); maxY = Math.max(maxY, p.y + p.h); }
+  return { P, links, bounds: { minX, minY, maxX, maxY }, byKey };
+}
+
+// ---------- camera ----------
+function W() { return cv.clientWidth; } function H() { return cv.clientHeight; }
+function toScreen(wx, wy) { return [(wx - view.x) * view.z + W() / 2, (wy - view.y) * view.z + H() / 2]; }
+function toWorld(sx, sy) { return [(sx - W() / 2) / view.z + view.x, (sy - H() / 2) / view.z + view.y]; }
+function fit() {
+  if (!layout) return;
+  const b = layout.bounds, pad = 80;
+  view.x = (b.minX + b.maxX) / 2; view.y = (b.minY + b.maxY) / 2;
+  view.z = Math.min((W() - 40) / (b.maxX - b.minX + pad * 2), (H() - 120) / (b.maxY - b.minY + pad * 2));
+  dirty = true;
+}
+function zoomAt(sx, sy, factor) {
+  const [wx, wy] = toWorld(sx, sy);
+  view.z = Math.min(40, Math.max(0.02, view.z * factor));
+  view.x = wx - (sx - W() / 2) / view.z; view.y = wy - (sy - H() / 2) / view.z;
+  dirty = true;
+}
+function resize() {
+  const d = window.devicePixelRatio || 1;
+  cv.width = Math.round(W() * d); cv.height = Math.round(H() * d);
+  dirty = true;
+}
+window.addEventListener("resize", resize);
+
+// ---------- input: drag, wheel, pinch ----------
+const ptrs = new Map(); let pinch = null, dragMoved = false;
+cv.addEventListener("pointerdown", e => {
+  cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); dragMoved = false;
+  cv.classList.add("drag");
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) }; }
+});
+cv.addEventListener("pointermove", e => {
+  const p = ptrs.get(e.pointerId);
+  if (!p) { updateHover(e.clientX, e.clientY); return; }
+  if (ptrs.size === 2 && pinch) {
+    ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+    const [a, b] = [...ptrs.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d / pinch.d); pinch.d = d; return;
+  }
+  const dx = e.clientX - p[0], dy = e.clientY - p[1];
+  if (Math.abs(dx) + Math.abs(dy) > 2) dragMoved = true;
+  view.x -= dx / view.z; view.y -= dy / view.z; ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  tip.style.display = "none"; dirty = true;
+});
+function endPtr(e) { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; if (!ptrs.size) cv.classList.remove("drag"); }
+cv.addEventListener("pointerup", endPtr); cv.addEventListener("pointercancel", endPtr);
+cv.addEventListener("pointerleave", () => { if (!ptrs.size) { hover = null; tip.style.display = "none"; dirty = true; } });
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  const k = e.ctrlKey ? 0.01 : 0.0015;   // trackpad pinch arrives as ctrl+wheel
+  zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * k));
+}, { passive: false });
+window.addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT") return;
+  if (e.key === "0") fit();
+  if (e.key === "+" || e.key === "=") zoomAt(W() / 2, H() / 2, 1.25);
+  if (e.key === "-") zoomAt(W() / 2, H() / 2, 0.8);
+  if (e.key === " ") { togglePause(); e.preventDefault(); }
+});
+
+// ---------- ego <-> board mapping (same maths as the Rust encoder) ----------
+function myHeading(f) {
+  const b = f.board.snakes[f.me].body;
+  if (b.length >= 2) { const dx = b[0].x - b[1].x, dy = b[0].y - b[1].y; if (Math.abs(dx) + Math.abs(dy) === 1) return [dx, dy]; }
+  return [0, 1];
+}
+function boardToEgo(f, x, y) {
+  const h = f.board.snakes[f.me].body[0], [fx, fy] = myHeading(f);
+  const ox = x - h.x, oy = y - h.y, rx = ox * fy - oy * fx, ry = ox * fx + oy * fy;
+  const col = 10 + rx, row = 10 - ry;
+  return (col < 0 || row < 0 || col >= SIDE || row >= SIDE) ? null : [row, col];
+}
+function egoToBoard(f, row, col) {
+  const h = f.board.snakes[f.me].body[0], [fx, fy] = myHeading(f);
+  const rx = col - 10, ry = 10 - row;
+  return [h.x + rx * fy + ry * fx, h.y - rx * fx + ry * fy];
+}
+
+// ---------- hover ----------
+function updateHover(sx, sy) {
+  if (!frame || !layout) return;
+  const [wx, wy] = toWorld(sx, sy);
+  let html = null; hover = null;
+  for (const p of layout.P) {
+    if (wx < p.x || wy < p.y || wx > p.x + p.w || wy > p.y + p.h) continue;
+    if (p.kind === "layer") {
+      const t = p.cell * SIDE, step = t + p.gap;
+      const cx = Math.floor((wx - p.x) / step), cy = Math.floor((wy - p.y) / step);
+      const lx = wx - p.x - cx * step, ly = wy - p.y - cy * step;
+      const c = cy * p.cols + cx;
+      if (lx > t || ly > t || c >= p.c) break;
+      const col = Math.floor(lx / p.cell), row = Math.floor(ly / p.cell);
+      const v = p.val(c, row * SIDE + col);
+      hover = { ego: [row, col] };
+      const name = p.names ? p.names[c] : "channel " + c;
+      const bxy = egoToBoard(frame, row, col);
+      const onBoard = bxy[0] >= 0 && bxy[1] >= 0 && bxy[0] < frame.board.w && bxy[1] < frame.board.h;
+      html = `<b>${p.label}</b><br>${name}<br>cell row ${row}, col ${col} · board ${onBoard ? "(" + bxy[0] + ", " + bxy[1] + ")" : "outside"}<br>value <b>${v.toFixed(3)}</b> · channel max |${p.scale[c].toFixed(3)}|`;
+    } else if (p.kind === "board") {
+      const cs = p.w / frame.board.w, x = Math.floor((wx - p.x) / cs), y = frame.board.h - 1 - Math.floor((wy - p.y) / cs);
+      hover = { board: [x, y] };
+      const e = boardToEgo(frame, x, y);
+      html = `board (${x}, ${y})` + (e ? `<br>network cell row ${e[0]}, col ${e[1]}` : "");
+    }
+    break;
+  }
+  if (html) { tip.innerHTML = html; tip.style.display = "block"; tip.style.left = (sx + 14) + "px"; tip.style.top = (sy + 14) + "px"; }
+  else tip.style.display = "none";
+  dirty = true;
+}
+function hoverEgo() {
+  if (!hover || !frame) return null;
+  if (hover.ego) return hover.ego;
+  if (hover.board) return boardToEgo(frame, hover.board[0], hover.board[1]);
+  return null;
+}
+
+// ---------- drawing ----------
+function visible(p) {
+  const [x0, y0] = toScreen(p.x, p.y - 60), [x1, y1] = toScreen(p.x + p.w, p.y + p.h);
+  return x1 > 0 && y1 > 0 && x0 < W() && y0 < H();
+}
+function wtext(s, x, y, size, color, align = "left", weight = 400) {
+  ctx.font = `${weight} ${size}px system-ui, -apple-system, Segoe UI, sans-serif`;
+  ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(s, x, y);
+}
+function panelFrame(p, now) {
+  const glow = Math.max(0, 1 - Math.abs(now - pulseT - p.order * 90) / 260);
+  ctx.fillStyle = "#12171d";
+  ctx.strokeStyle = glow > 0 ? `rgba(63,185,122,${0.25 + 0.75 * glow})` : "#262d36";
+  ctx.lineWidth = (glow > 0 ? 2 + 3 * glow : 1.5) / Math.max(view.z, 0.25);
+  const pad = 18;
+  ctx.beginPath(); ctx.roundRect(p.x - pad, p.y - pad, p.w + 2 * pad, p.h + 2 * pad, 14); ctx.fill(); ctx.stroke();
+  wtext(p.title, p.x - pad, p.y - pad - 14, 22, "#c9d1db", "left", 600);
+}
+function drawLinks(now) {
+  const t = now / 1000;
+  for (const [a, b] of layout.links) {
+    const x0 = a.x + a.w + 18, x1 = b.x - 18, n = 9;
+    const live = now - pulseT < 1800;
+    for (let i = 0; i < n; i++) {
+      const y0 = a.y + a.h * (i + 0.5) / n, y1 = b.y + b.h * ((i * 5 + 2) % n + 0.5) / n;
+      const mx = (x0 + x1) / 2;
+      ctx.strokeStyle = live ? "rgba(63,185,122,0.22)" : "rgba(120,135,155,0.12)";
+      ctx.lineWidth = 2 / Math.max(view.z, 0.3);
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.bezierCurveTo(mx, y0, mx, y1, x1, y1); ctx.stroke();
+      if (live) {   // particles flowing forward
+        const u = ((t * 0.9 + i / n) % 1), v = 1 - u;
+        const px = v * v * v * x0 + 3 * v * v * u * mx + 3 * v * u * u * mx + u * u * u * x1;
+        const py = v * v * v * y0 + 3 * v * v * u * y0 + 3 * v * u * u * y1 + u * u * u * y1;
+        ctx.fillStyle = "rgba(120,240,170,0.8)";
+        ctx.beginPath(); ctx.arc(px, py, 4 / Math.max(view.z, 0.3), 0, 7); ctx.fill();
+      }
+    }
+  }
+}
+function drawLayer(p) {
+  const t = p.cell * SIDE, step = t + p.gap, csz = p.cell * view.z;
+  ctx.imageSmoothingEnabled = false;
+  const ego = hoverEgo();
+  for (let c = 0; c < p.c; c++) {
+    const cx = c % p.cols, cy = Math.floor(c / p.cols);
+    const x = p.x + cx * step, y = p.y + cy * step;
+    const [sx0, sy0] = toScreen(x, y), [sx1, sy1] = toScreen(x + t, y + t);
+    if (sx1 < 0 || sy1 < 0 || sx0 > W() || sy0 > H()) continue;
+    ctx.drawImage(p.atlas, cx * SIDE, cy * SIDE, SIDE, SIDE, x, y, t, t);
+    if (p.names && view.z * 11 > 7) wtext(p.names[c], x + t / 2, y + t + 18, 11, "#8a94a3", "center");
+    if (csz > 26) {   // zoomed in: print the numbers
+      const fs = p.cell * 0.28;
+      for (let k = 0; k < CELLS; k++) {
+        const r = Math.floor(k / SIDE), col = k % SIDE, v = p.val(c, k);
+        const [vx, vy] = [x + col * p.cell, y + r * p.cell];
+        const [a0, b0] = toScreen(vx, vy);
+        if (a0 > W() || b0 > H() || a0 + csz < 0 || b0 + csz < 0) continue;
+        wtext(Math.abs(v) < 0.005 ? "0" : v.toFixed(2), vx + p.cell / 2, vy + p.cell * 0.62, fs, "rgba(255,255,255,0.75)", "center");
+      }
+    }
+    if (csz > 2 && view.z * t > 30) {   // head and move cells, faint
+      ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = Math.max(0.6, 1 / view.z);
+      ctx.strokeRect(x + 10 * p.cell, y + 10 * p.cell, p.cell, p.cell);
+    }
+    if (ego) {
+      ctx.strokeStyle = "#7CFFB2"; ctx.lineWidth = Math.max(p.cell * 0.18, 1.5 / view.z);
+      ctx.strokeRect(x + ego[1] * p.cell, y + ego[0] * p.cell, p.cell, p.cell);
+    }
+  }
+  if (p.key === "pmap") {   // outline forward / left / right cells with their probabilities
+    const cells = [[9, 10], [10, 9], [10, 11]];
+    cells.forEach(([r, c], a) => {
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2.5;
+      ctx.strokeRect(p.x + c * p.cell, p.y + r * p.cell, p.cell, p.cell);
+    });
+    wtext("▲ forward = heading", p.x + p.w / 2, p.y + p.h + 30, 14, "#8a94a3", "center");
+  }
+}
+function drawBoard(p) {
+  const f = frame, cs = p.w / f.board.w;
+  ctx.fillStyle = "#0f1318"; ctx.fillRect(p.x, p.y, p.w, p.h);
+  ctx.strokeStyle = "#202731"; ctx.lineWidth = 1;
+  for (let i = 0; i <= f.board.w; i++) { ctx.beginPath(); ctx.moveTo(p.x + i * cs, p.y); ctx.lineTo(p.x + i * cs, p.y + p.h); ctx.stroke(); }
+  for (let i = 0; i <= f.board.h; i++) { ctx.beginPath(); ctx.moveTo(p.x, p.y + i * cs); ctx.lineTo(p.x + p.w, p.y + i * cs); ctx.stroke(); }
+  const X = x => p.x + x * cs + cs / 2, Y = y => p.y + (f.board.h - 1 - y) * cs + cs / 2;
+  // the 21x21 view window of our snake, clipped to the board
+  for (const fd of f.board.food) { ctx.fillStyle = "#ff5c8a"; ctx.beginPath(); ctx.arc(X(fd.x), Y(fd.y), cs * 0.22, 0, 7); ctx.fill(); }
+  f.board.snakes.forEach((s, i) => {
+    const mine = i === f.me, col = mine ? "#3FB97A" : SNAKE_COLORS[1 + (i % 7)];
+    ctx.strokeStyle = col; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.lineWidth = cs * (mine ? 0.62 : 0.5);
+    ctx.globalAlpha = mine ? 1 : 0.85;
+    ctx.beginPath(); s.body.forEach((b, k) => k ? ctx.lineTo(X(b.x), Y(b.y)) : ctx.moveTo(X(b.x), Y(b.y))); ctx.stroke();
+    if (s.body.length === 1 || s.body.every(b => b.x === s.body[0].x && b.y === s.body[0].y)) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X(s.body[0].x), Y(s.body[0].y), cs * 0.31, 0, 7); ctx.fill(); }
+    ctx.globalAlpha = 1;
+    const h = s.body[0];
+    ctx.fillStyle = "#0d1014"; ctx.beginPath(); ctx.arc(X(h.x), Y(h.y), cs * 0.12, 0, 7); ctx.fill();
+    wtext(`${s.health}`, X(h.x), Y(h.y) - cs * 0.42, cs * 0.3, col, "center", 600);
+  });
+  if (f.move) {   // chosen move arrow
+    const h = f.board.snakes[f.me].body[0], d = { up: [0, 1], down: [0, -1], left: [-1, 0], right: [1, 0] }[f.move];
+    const x0 = X(h.x), y0 = Y(h.y), x1 = X(h.x + d[0] * 0.95), y1 = Y(h.y + d[1] * 0.95);
+    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = cs * 0.09;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    const ang = Math.atan2(y1 - y0, x1 - x0); ctx.fillStyle = "#ffffff"; ctx.beginPath();
+    ctx.moveTo(x1, y1); ctx.lineTo(x1 - cs * 0.25 * Math.cos(ang - 0.5), y1 - cs * 0.25 * Math.sin(ang - 0.5));
+    ctx.lineTo(x1 - cs * 0.25 * Math.cos(ang + 0.5), y1 - cs * 0.25 * Math.sin(ang + 0.5)); ctx.fill();
+  }
+  const ego = hoverEgo();
+  if (ego) {
+    const [bx, by] = egoToBoard(f, ego[0], ego[1]);
+    ctx.strokeStyle = "#7CFFB2"; ctx.lineWidth = 3;
+    ctx.strokeRect(p.x + bx * cs, p.y + (f.board.h - 1 - by) * cs, cs, cs);
+  }
+  const me = f.board.snakes[f.me];
+  wtext(`you: ${me.name || me.id} · move ${f.move || "?"} · ${f.sims} sims in ${f.think_ms} ms`, p.x, p.y + p.h + 34, 16, "#8a94a3");
+}
+function bar(x, y, w, h, v, color, signed) {
+  ctx.fillStyle = "#1d242d"; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = color;
+  if (signed) { const m = x + w / 2, e = m + v * w / 2; ctx.fillRect(Math.min(m, e), y, Math.abs(e - m), h); ctx.fillStyle = "#566170"; ctx.fillRect(m - 1, y - 3, 2, h + 6); }
+  else ctx.fillRect(x, y, w * Math.max(0, Math.min(1, v)), h);
+}
+function drawGlobals(p) {
+  frame.global_names.forEach((n, i) => {
+    const y = p.y + i * 34;
+    wtext(n, p.x, y + 18, 15, "#aab3bf");
+    bar(p.x + 190, y + 5, p.w - 270, 16, frame.globals[i], "#E0B33D", frame.globals[i] < 0);
+    wtext(frame.globals[i].toFixed(2), p.x + p.w, y + 18, 15, "#d8dee6", "right");
+  });
+}
+function drawPolicy(p) {
+  const st = frame.stats[frame.me], tot = st.visits.reduce((a, b) => a + b, 0) || 1;
+  const rowH = (p.h - 40) / 3;
+  wtext("network prior", p.x + 150, p.y + 4, 13, "#3D7BE0"); wtext("search visits", p.x + 290, p.y + 4, 13, "#3FB97A");
+  for (let a = 0; a < 3; a++) {
+    const y = p.y + 24 + a * rowH, chosen = st.dirs[a] === frame.move, legal = st.legal[a];
+    wtext(`${REL[a]}`, p.x, y + 22, 18, legal ? (chosen ? "#ffffff" : "#c9d1db") : "#5b6470", "left", chosen ? 700 : 500);
+    wtext(`→ ${st.dirs[a]}${legal ? "" : " (blocked)"}`, p.x, y + 44, 14, "#8a94a3");
+    bar(p.x + 150, y + 10, 340, 18, st.prior[a], "#3D7BE0");
+    bar(p.x + 150, y + 34, 340, 18, st.visits[a] / tot, "#3FB97A");
+    wtext(`${(st.prior[a] * 100).toFixed(0)}%`, p.x + p.w, y + 24, 14, "#c9d1db", "right");
+    wtext(`${st.visits[a]}`, p.x + p.w, y + 48, 14, "#c9d1db", "right");
+    if (chosen) { ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2; ctx.strokeRect(p.x - 8, y, p.w + 16, rowH - 8); }
+  }
+}
+function drawValues(p) {
+  wtext("rank score from -1 (last) to +1 (first)", p.x, p.y + 4, 13, "#8a94a3");
+  frame.value_names.forEach((n, i) => {
+    const y = p.y + 30 + i * 64, v = frame.net_values[i];
+    wtext(n, p.x, y + 20, 17, i === 0 ? "#3FB97A" : "#c9d1db", "left", i === 0 ? 700 : 500);
+    bar(p.x + 190, y + 6, p.w - 260, 22, v, i === 0 ? "#3FB97A" : "#E0533D", true);
+    wtext(v.toFixed(2), p.x + p.w, y + 22, 16, "#d8dee6", "right");
+  });
+}
+function drawDecision(p) {
+  const cols = [0, 210, 300, 380, 520, 640];
+  const head = ["snake", "length", "health", "move", "prior / visits", "Q (avg value)"];
+  head.forEach((h, i) => wtext(h, p.x + cols[i], p.y + 6, 14, "#8a94a3"));
+  let y = p.y + 30;
+  frame.stats.forEach((st, i) => {
+    const s = frame.board.snakes[i], mine = i === frame.me, col = mine ? "#3FB97A" : SNAKE_COLORS[1 + (i % 7)];
+    ctx.fillStyle = mine ? "rgba(63,185,122,0.08)" : "rgba(255,255,255,0.02)"; ctx.fillRect(p.x - 8, y, p.w + 16, 112);
+    ctx.fillStyle = col; ctx.fillRect(p.x - 8, y, 5, 112);
+    wtext((s.name || s.id).slice(0, 20) + (mine ? "  (us)" : ""), p.x + 6, y + 26, 16, col, "left", 600);
+    wtext(`${st.length}`, p.x + cols[1], y + 26, 16, "#d8dee6"); wtext(`${st.health}`, p.x + cols[2], y + 26, 16, "#d8dee6");
+    if (st.alive && st.visits) {
+      const tot = st.visits.reduce((a, b) => a + b, 0) || 1;
+      for (let a = 0; a < 3; a++) {
+        const yy = y + 26 + a * 30, best = st.visits[a] === Math.max(...st.visits) && st.visits[a] > 0;
+        const c = st.legal[a] ? (best ? "#ffffff" : "#c9d1db") : "#5b6470";
+        wtext(`${st.dirs[a]}`, p.x + cols[3], yy, 15, c, "left", best ? 700 : 400);
+        wtext(`${(st.prior[a] * 100).toFixed(0)}% / ${st.visits[a]}`, p.x + cols[4], yy, 15, c);
+        bar(p.x + cols[4] + 0, yy + 6, 100, 4, st.visits[a] / tot, col);
+        wtext(Number.isFinite(st.q[a]) ? st.q[a].toFixed(2) : "–", p.x + cols[5], yy, 15, c);
+      }
+    } else wtext("eliminated", p.x + cols[3], y + 26, 15, "#5b6470");
+    y += 124;
+  });
+}
+function draw() {
+  const now = performance.now();
+  const d = window.devicePixelRatio || 1;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  ctx.fillStyle = "#0d1014"; ctx.fillRect(0, 0, W(), H());
+  if (!frame || !layout) return;
+  ctx.setTransform(d * view.z, 0, 0, d * view.z, d * (W() / 2 - view.x * view.z), d * (H() / 2 - view.y * view.z));
+  drawLinks(now);
+  for (const p of layout.P) {
+    if (!visible(p)) continue;
+    panelFrame(p, now);
+    if (p.kind === "layer") drawLayer(p);
+    else if (p.kind === "board") drawBoard(p);
+    else if (p.kind === "globals") drawGlobals(p);
+    else if (p.kind === "policy") drawPolicy(p);
+    else if (p.kind === "values") drawValues(p);
+    else if (p.kind === "decision") drawDecision(p);
+  }
+}
+function loop() {
+  const animating = performance.now() - pulseT < 1800;
+  if (dirty || animating) { draw(); dirty = false; }
+  requestAnimationFrame(loop);
+}
+
+// ---------- data ----------
+function setFrame(f) {
+  f.layers.forEach(decodeLayer);
+  const sig = f.layers.map(L => L.key + L.c).join();
+  layout = makeLayout(f);
+  f.layers.forEach(buildAtlas);
+  const first = !frame || sig !== layoutSig;
+  frame = f; layoutSig = sig; frameTime = Date.now();
+  document.getElementById("empty").style.display = "none";
+  if (first) fit();
+  pulseT = performance.now(); dirty = true;
+}
+let source = "auto", autoPick = null, seatsInit = false;
+async function poll() {
+  try {
+    const want = source === "auto" ? (autoPick || "auto") : source;
+    const r = await fetch(`/viz/frame?source=${encodeURIComponent(want)}&since=${paused ? 1e15 : frameSeq}`, { cache: "no-store" });
+    const j = await r.json();
+    if (source === "auto") {   // stick to one snake; move on when it has been quiet for 5 s
+      const cur = j.sources.find(s => s.key === autoPick);
+      if (!autoPick || !cur || cur.age > 5) { const fresh = j.sources.find(s => s.age < 5); autoPick = fresh ? fresh.key : (j.sources[0] || {}).key || null; if (autoPick !== j.source) frameSeq = 0; }
+    }
+    if (j.frame && !paused) { frameSeq = j.frame_seq; setFrame(j.frame); }
+    // sources dropdown
+    const sel = document.getElementById("src"), cur = sel.value;
+    const opts = ["auto", ...j.sources.map(s => s.key)];
+    if (sel.options.length !== opts.length || [...sel.options].some((o, i) => o.value !== opts[i])) {
+      sel.innerHTML = "";
+      opts.forEach(k => { const o = document.createElement("option"); o.value = k; o.textContent = k === "auto" ? "latest (auto)" : k; sel.appendChild(o); });
+      sel.value = opts.includes(cur) ? cur : "auto";
+    }
+    if (!seatsInit && j.snakes) {
+      document.querySelectorAll(".seat").forEach((s, i) => {
+        s.innerHTML = j.snakes.map(n => `<option>${n}</option>`).join("");
+        s.value = j.snakes.includes("gen0") ? "gen0" : j.snakes[0];
+      });
+      seatsInit = true;
+    }
+    const age = frame ? (Date.now() - frameTime) / 1000 : 0;
+    const dm = j.demo || {};
+    let s = frame ? `<span class="${age < 5 ? "live" : "stale"}">●</span> ${j.source} · turn ${frame.turn} · ${frame.sims} sims · ${age < 5 ? "live" : age.toFixed(0) + " s ago"}` : "waiting for a game";
+    if (dm.running) s += ` · demo ${dm.paused ? "paused" : "turn " + dm.turn + ", " + dm.alive + " alive"}`;
+    if (paused) s += " · <b>paused</b>";
+    statusEl.innerHTML = s;
+  } catch (e) { statusEl.textContent = "server unreachable, retrying…"; }
+  setTimeout(poll, 300);
+}
+document.getElementById("src").addEventListener("change", e => { source = e.target.value; autoPick = null; frameSeq = 0; });
+function togglePause() { paused = !paused; document.getElementById("pause").classList.toggle("on", paused); document.getElementById("pause").textContent = paused ? "resume" : "pause"; if (!paused) frameSeq = 0; }
+document.getElementById("pause").onclick = togglePause;
+document.getElementById("fit").onclick = fit;
+document.getElementById("norm").onclick = e => {
+  perLayer = !perLayer; e.target.textContent = perLayer ? "per layer" : "per channel"; e.target.classList.toggle("on", perLayer);
+  if (frame) { frame.layers.forEach(buildAtlas); dirty = true; }
+};
+document.getElementById("demoGo").onclick = async () => {
+  const seats = [...document.querySelectorAll(".seat")].map(s => s.value);
+  await fetch("/viz/demo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "start", seats, delay: +document.getElementById("speed").value }) });
+  source = "auto"; autoPick = null; document.getElementById("src").value = "auto";
+};
+document.getElementById("demoStop").onclick = () => fetch("/viz/demo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "stop" }) });
+
+resize(); loop(); poll();
+</script>
+</body>
+</html>
